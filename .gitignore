@@ -136,3 +136,10 @@ project.local.yml
 !skills/model-research/tests/scripts/
 /.tmp/
 /.shared/
+
+# Workspace local configuration and system metadata.
+.tmp/
+.local/
+.shared
+Thumbs.db
+desktop.ini
