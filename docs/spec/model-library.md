@@ -2,6 +2,8 @@
 
 对应多维表格：[AI 模型评测与 Benchmark 管理库](https://dreamsoul.feishu.cn/base/L47LbtaVWabz1qs7pz8c6jYunbb)
 
+飞书文档：[模型库设计](https://dreamsoul.feishu.cn/docx/FZb8dLIyFozx3ZxRMlbcQlQdnVe)
+
 ## 表间关系
 
 ```mermaid
@@ -26,6 +28,7 @@ erDiagram
     select_many 运行框架
     text 规模
     select_many 精度
+    select_many 位宽
     select_many 任务类型
     select_one 开放与许可
     link 链接
@@ -55,18 +58,19 @@ erDiagram
 | 发布方 | 关联发布方表 | | 发布该模型的机构或主体 |
 | 版本 | 文本 | | 版本号、发布标签或 revision。与「名称」组成主键 |
 | 渠道 | 关联渠道表，可多条 | | 发现或核对过该模型的采集入口 |
-| 主模型 | 关联模型表，可多条 | | 该模型所依据的直接上游模型，原生模型留空 |
-| 变体类型 | 单选 | `量化`、`微调`、`继续训练`、`偏好对齐`、`蒸馏`、`剪枝`、`适配器`、`合并`、`格式转换` | 衍生模型相对主模型的主要变更方式，原生模型留空 |
+| 主模型 | 关联模型表，可多条 | | 该模型所依据的直接上游模型。记录本身就是主模型时关联自身 |
+| 变体类型 | 单选 | `主体`、`量化`、`微调`、`继续训练`、`偏好对齐`、`蒸馏`、`剪枝`、`权重编辑`、`适配器`、`合并`、`格式转换` | 衍生模型相对主模型的主要变更方式。记录本身就是主模型时选 `主体` |
 | 输入 | 多选 | `文本`、`图像`、`音频`、`视频` | 模型接受的模态 |
 | 输出 | 多选 | `文本`、`图像`、`音频`、`视频`、`向量`、`分数` | 模型直接产出的内容 |
-| 运行框架 | 多选 | `Transformers`、`llama.cpp`、`vLLM`、`SGLang`、`TensorRT-LLM`、`MLX`、`Diffusers`、`DiffSynth-Studio`、`ONNX Runtime`、`LiteRT`、`PyTorch`、`PaddlePaddle`、`ESPnet` | 文档写明可用于运行该模型的框架或推理引擎 |
+| 运行框架 | 多选 | `Transformers`、`PEFT`、`llama.cpp`、`Strata`、`vLLM`、`SGLang`、`TensorRT-LLM`、`MLX`、`Diffusers`、`DiffSynth-Studio`、`ComfyUI`、`ONNX Runtime`、`OpenVINO`、`LiteRT`、`PyTorch`、`PaddlePaddle`、`ESPnet`、`Cactus`、`LM Studio`、`Core ML`、`Transformers.js`、`WebLLM`、`NeMo`、`sherpa-onnx`、`Sentence Transformers`、`timm`、`Ollama`、`ExLlamaV3`、`transcribe.cpp`、`audio.cpp`、`speech.cpp`、`stable-audio-tools`、`diffgemma-mps`、`CrispASR`、`Haas-ASR-Java`、`parakeet.cpp`、`RapidSpeech.cpp`、`Starling`、`onnx-asr` | 文档写明可用于运行该模型的框架或推理引擎 |
 | 规模 | 文本 | | 权重总参数量 |
-| 精度 | 多选 | `FP32`、`BF16`、`FP16`、`FP8`、`FP4`、`MXFP4`、`NVFP4`、`INT8`、`INT4`、`NF4`、`Q8_0`、`Q6_K`、`Q5_K_M`、`Q4_K_M`、`IQ4_XS` | 权重采用的精度 |
-| 任务类型 | 多选 | `基座`、`通用`、`推理`、`代码`、`数学`、`Agent`、`翻译`、`向量`、`重排序`、`分类与决策`、`评测与安全`、`OCR`、`视觉感知`、`图像生成`、`图像编辑`、`视频生成`、`语音识别`、`语音合成`、`音乐与音效`、`音频处理` | 该模型承担的任务 |
-| 开放与许可 | 单选 | `Apache-2.0`、`MIT`、`BSD-2-Clause`、`BSD-3-Clause`、`GPL-3.0`、`CC-BY-4.0`、`CC-BY-NC-4.0`、`CC-BY-NC-SA-4.0`、`Llama-3.1`、`Llama-3.2`、`Gemma`、`专有`、`未声明` | 模型适用的许可证 |
+| 精度 | 多选 | `FP32`、`BF16`、`FP16`、`FP8`、`MXFP8`、`FP4`、`MXFP4`、`NVFP4`、`INT8`、`INT4`、`NF4`、`CQ4`、`Q8_0`、`Q6_K`、`Q5_K`、`Q5_K_M`、`Q5_0`、`Q5_1`、`Q4_K`、`Q4_K_M`、`IQ4_XS`、`Q1_0`、`Q2_0`、`Q2_K`、`Q2_K_S`、`Q3_K`、`Q3_K_S`、`Q3_K_M`、`Q3_K_L`、`Q4_0`、`Q4_K_S`、`IQ1_S`、`IQ1_M`、`IQ2_XXS`、`IQ2_XS`、`IQ2_S`、`IQ2_M`、`IQ3_XXS`、`IQ3_XS`、`IQ3_S`、`IQ3_M`、`IQ4_NL`、`PQ2_0`、`PTQ1_0`、`TQ1_0`、`TQ2_0`、`T3_2`、`P5_1`、`U27_1`、`U81_1`、`TQ9_128`、`TQ27_128`、`EXL3`、`AI65NL`、`AIF25_V3`、`AIT3_U`、`AIT3_U2_512`、`AIT4_U`、`AIT4_U2_512`、`AIT5_U`、`FITQ_T2`、`FITQ_T2P5`、`FITQ_T3`、`FITQ_T3P5`、`FITQ_T4`、`FITQ_T5`、`PT3_0`、`SD4_256`、`MLX-Affine` | 权重采用的精度 |
+| 位宽 | 多选 | `1`、`2`、`2.5`、`3`、`3.5`、`4`、`5`、`6`、`8`、`16`、`32`，单位 bit | 权重的标称位宽 |
+| 任务类型 | 多选 | `基座`、`通用`、`专项问答`、`推理`、`代码`、`数学`、`Agent`、`环境模拟`、`翻译`、`文本续写`、`文本编辑`、`结构化生成`、`向量`、`重排序`、`分类与决策`、`评测与安全`、`OCR`、`视觉感知`、`图像生成`、`图像编辑`、`视频生成`、`语音识别`、`语音合成`、`音乐与音效`、`音频处理` | 该模型承担的任务 |
+| 开放与许可 | 单选 | `Apache-2.0`、`MIT`、`BSD-2-Clause`、`BSD-3-Clause`、`GPL-3.0`、`CC-BY-4.0`、`CC-BY-NC-4.0`、`CC-BY-NC-SA-4.0`、`CC-BY-NC-ND-3.0`、`Llama-2`、`Llama-3.1`、`Llama-3.2`、`Gemma`、`OpenMDW-1.1`、`LFM Open License v1.0`、`PLaMo Community License`、`Sapiens2 License`、`Qwen Research License Agreement`、`NVIDIA Nemotron Open Model License`、`NVIDIA Open Models License`、`NVIDIA One-Way Noncommercial License`、`AGPL-3.0`、`CC-BY-SA-3.0`、`CC-BY-SA-4.0`、`Lyric Community License`、`Qwen Community License 1.0`、`Health AI Developer Foundations Terms of Use`、`BigCode OpenRAIL-M`、`NetEase Youdao Model Use License Agreement`、`balbal Community License 1.1`、`Fastino Community License`、`MiniMax H3 Community License`、`MiniMax Community License`、`PolyForm Strict 1.0.0`、`Coqui Public Model License 1.0.0`、`Tencent Hy License 1.0`、`Stability AI Community License`、`Modified AI Pubs OpenRAIL-M`、`Underdog Non-Commercial License 1.0`、`DealignAI Community Model License v0.3`、`DeepSeek Model License`、`Fish Audio Community License Agreement`、`Fish Audio Research License Agreement`、`FLUX Non-Commercial License`、`Distil Labs R&D Model License`、`dots.mocr License Agreement`、`Apache-2.0 与 Gemma`、`Milliwatt Labs Model License 1.0`、`MiniMax-Music3 Community License`、`Qwen License Agreement`、`Swift Open License 1.0`、`Tencent Hunyuan Community License Agreement`、`Tontaube Community Model License 1.0`、`专有`、`未声明` | 模型适用的许可证 |
 | 链接 | 链接 | | 模型的获取地址 |
 | 简介 | 文本 | | 模型特有能力或定位的简短说明 |
-| 限制或缺失 | 文本 | | 来源未写明、无法读取或超出选项而留空的字段说明 |
+| 限制或缺失 | 文本 | | 仍待核实的字段及具体原因 |
 
 ## 渠道表
 
@@ -84,8 +88,8 @@ erDiagram
 ```mermaid
 flowchart BT
   subgraph Models["模型表（主键：名称 + 版本）"]
-    Base["原生模型 · Qwen3-8B-Base<br/>版本：default｜任务：基座｜规模：8.2B｜精度：BF16<br/>输入/输出：文本 → 文本｜框架：Transformers｜许可：Apache-2.0<br/>主模型：留空｜变体类型：留空"]
-    Var["衍生变体 · Qwen3-8B<br/>版本：b968826d...｜任务：通用｜规模：8.2B｜精度：BF16<br/>输入/输出：文本 → 文本｜框架：Transformers｜许可：Apache-2.0<br/>主模型：Qwen3-8B-Base｜变体类型：微调"]
+    Base["原生模型 · Qwen3-8B-Base<br/>版本：default｜任务：基座｜规模：8.2B｜精度：BF16｜位宽：16<br/>输入/输出：文本 → 文本｜框架：Transformers｜许可：Apache-2.0<br/>主模型：自身｜变体类型：主体"]
+    Var["衍生变体 · Qwen3-8B<br/>版本：b968826d...｜任务：通用｜规模：8.2B｜精度：BF16｜位宽：16<br/>输入/输出：文本 → 文本｜框架：Transformers｜许可：Apache-2.0<br/>主模型：Qwen3-8B-Base｜变体类型：微调"]
     Var -- "主模型（表内自关联）" --> Base
   end
 

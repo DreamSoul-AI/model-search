@@ -52,7 +52,26 @@ class FeishuBase:
         return self._run('+table-list', '--base-token', self.token)['tables']
 
     def fields(self, table_id):
-        return self._run('+field-list', '--base-token', self.token, '--table-id', table_id)['fields']
+        fields = self._run('+field-list', '--base-token', self.token, '--table-id', table_id)['fields']
+        return [self._expand_field_options(table_id, field) if field.get('truncated') else field
+                for field in fields]
+
+    def _expand_field_options(self, table_id, field):
+        field_id = field['id']
+        preview = field['options']
+        expected = len(preview) + field['remaining_options_count']
+        options = []
+        while len(options) < expected:
+            page = self._run('+field-search-options', '--base-token', self.token, '--table-id', table_id,
+                             '--field-id', field_id, '--offset', str(len(options)), '--limit', '200')
+            if page['field_id'] != field_id or page['total'] != expected or not page['options']:
+                raise ValueError(f'字段 {field_id} 的选项在读取期间有变更。')
+            options.extend(page['options'])
+        if (len(options) != expected or options[:len(preview)] != preview
+                or len({option['name'] for option in options}) != expected):
+            raise ValueError(f'字段 {field_id} 的选项顺序或数量在读取期间有变更。')
+        summary_keys = {'truncated', 'truncated_options_count', 'remaining_options_count'}
+        return {k: v for k, v in field.items() if k not in summary_keys} | {'options': options}
 
     def records(self, table_id, revision, fields):
         project = [arg for field in fields for arg in ('--field-id', field['id'])]

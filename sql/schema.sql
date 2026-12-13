@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS models (
     runtimes TEXT,
     scale TEXT,
     precisions TEXT,
+    weight_bits TEXT,
     task_types TEXT,
     license TEXT,
     url TEXT,
@@ -44,8 +45,7 @@ CREATE TABLE IF NOT EXISTS model_channels (
 CREATE TABLE IF NOT EXISTS model_parents (
     model_id INTEGER NOT NULL REFERENCES models (id),
     parent_model_id INTEGER NOT NULL REFERENCES models (id),
-    PRIMARY KEY (model_id, parent_model_id),
-    CHECK (model_id <> parent_model_id)
+    PRIMARY KEY (model_id, parent_model_id)
 );
 
 CREATE INDEX IF NOT EXISTS models_by_publisher ON models (publisher_id);

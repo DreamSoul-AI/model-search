@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from feishu_base import FeishuBase
 import model_research_sync as sync
+from research_gaps import audit_model_gaps
 from research_ingest import VOCABULARY, ingest
 from research_sources import collect
 
@@ -93,6 +94,14 @@ def sync_feishu(args, db_path, directory, allowed_keys):
 
 
 def run(args, db_path, directory, summary):
+    if args.action == 'audit-gaps':
+        with closing(sync.open_database(db_path, 'ro')) as db, db:
+            db.execute('BEGIN')
+            gaps = audit_model_gaps(db, args.limit, args.field)
+        save(directory, 'model-gaps.json', gaps)
+        summary.update({key: value for key, value in gaps.items() if key != 'queue'})
+        summary['queued_records'] = len(gaps['queue'])
+        return 0
     reviewed = read_object(args.batch) if getattr(args, 'batch', None) else {}
     if getattr(args, 'batch', None):
         save(directory, 'reviewed-batch.json', reviewed)
@@ -139,6 +148,9 @@ def main():
     commands = parser.add_subparsers(dest='action', required=True)
     collect_cmd = commands.add_parser('collect', help='采集模型和渠道线索，不写 SQLite')
     collect_cmd.add_argument('--config', type=Path, help='选填。给渠道补充专用采集和发现规则')
+    gaps_cmd = commands.add_parser('audit-gaps', help='统计模型表空值并输出待核验队列，不写 SQLite')
+    gaps_cmd.add_argument('--field', help='按模型表字段名称选取复查队列')
+    gaps_cmd.add_argument('--limit', type=int, default=30, help='队列最多输出多少条记录')
     ingest_cmd = commands.add_parser('ingest', help='将已核验的 JSON 批次写入 SQLite')
     ingest_cmd.add_argument('--batch', type=Path, required=True)
     ingest_cmd.add_argument('--dry-run', action='store_true')

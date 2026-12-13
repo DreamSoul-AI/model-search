@@ -48,7 +48,7 @@ python scripts/model_research_automation.py --db $db --output-dir $runs run --co
 ### Agent 核对模型和新渠道
 
 1. 让 Agent 读取 [model-research Skill](../skills/model-research/SKILL.md)，运行 `collect` 并打开 `collection.json`
-2. Agent 核对 `model_leads` 的模型身份、版本与直接上游。用 `channel_target_coverage` 查看各类对象有多少及哪些登记渠道，再用 `channel_coverage`、错误明细和入口实际内容核对覆盖。需要扩展时，按 [渠道扩展与复查](spec/agent-workflow.md#三渠道扩展与复查) 围绕一个明确缺口用网页搜索找候选，打开候选入口查覆盖、更新与重复情况
+2. Agent 核对 `model_leads` 与采集批次中的候选。遇到模型卡信息缺口，按[字段证据复查](../skills/model-research/references/field-evidence.md)读取对应版本的配置、源码片段或制品元数据。用 `channel_target_coverage`、`channel_coverage` 与错误明细核对渠道覆盖。需要扩展时按[渠道扩展与复查](spec/agent-workflow.md#三渠道扩展与复查)处理
 3. 将已核验内容按下方格式保存为 `reviewed.json`，确认的新渠道写入 `channels`。用 `run --collection` 重用采集结果并合并核验批次。需要对正式批次先做本地检查时，可以用 `ingest --dry-run`
 4. 新渠道入库后可随批次同步飞书，下一轮自动读取其登记链接。有稳定公开 API 或 feed 时，可用个人采集配置补充入口
 
@@ -71,16 +71,28 @@ python scripts/model_research_automation.py --db $db --output-dir $runs run --co
 
 | 配置项 | 采集行为 |
 | --- | --- |
-| `huggingface` | 指定 `author`。默认按 `createdAt` 取新增仓库，设 `sort` 为 `lastModified` 可跟踪近期更新。核实账号是一手发布入口、配置正式 `publisher` 且启用 `accept_native` 后，有模型卡元数据且未出现衍生提示的记录可以入库。脚本会核对与当前 revision 对应的发布标签，无标签时使用 `default`，版本不明时保留为线索 |
+| `huggingface` | 指定 `author`。默认按 `createdAt` 取新增仓库，设 `sort` 为 `lastModified` 可跟踪近期更新。核实发布方并启用 `accept_native` 后，脚本可生成原生模型候选，并核对当前 revision 的发布标签。只有模型卡摘要的新增候选先留在采集结果中，交给 Agent 补齐证据 |
 | `github_releases` | 指定 `repo`，格式为 `owner/repo`。公开正式 Release 作为线索，待核对标签是否代表模型版本 |
 | `arxiv` | 指定 `query`，从论文 API 获取线索，供 Agent 查找模型发布入口 |
 | `rss` | 指定公开 HTTPS feed 的 `url`。支持 RSS 2.0 和 Atom，可以用 `keywords` 按标题和摘要筛选。订阅项保留为线索 |
 
 示例额外配置 Qwen、GitHub Releases 和 arXiv RSS。ModelScope、Artificial Analysis、OpenCompass 等其它渠道随渠道表扫描。`lookback_days` 限制有日期的 API 或 feed 条目，每源 `limit` 限制专用采集器的单轮结果。登记入口的 `has_more` 表示当前上限之外还有线索。旧配置中的 `discovery` 现已停用，脚本会提示并继续扫描已有渠道。 [配置示例](../skills/model-research/automation.example.json) · [模型卡元数据](https://huggingface.co/docs/hub/main/model-cards) · [GitHub Releases](https://docs.github.com/en/rest/releases/releases#list-releases) · [arXiv API](https://info.arxiv.org/help/api/user-manual.html)
 
+## 复查在库空值
+
+`audit-gaps` 只读 SQLite。它统计全表空值，并输出一批带名称、版本、发布入口、渠道和已有备注的候选到 `model-gaps.json`。`--field` 只限定候选队列，字段统计仍覆盖全表。
+
+```powershell
+python scripts/model_research_automation.py --db $db --output-dir $runs audit-gaps --field 输入 --limit 30
+```
+
+候选包括需要复查的空值。简介等允许空白的字段不计入。用 `--field 限制或缺失` 可单独复查仍有备注的记录。核验时沿同版本证据追查实际原因，补值后重新统计并核对该批记录。 [字段证据复查](../skills/model-research/references/field-evidence.md)
+
 ## 核验批次格式
 
 以下为结构示例。模型和渠道须保留可核对的 `source_url`。`publisher` 可以是已入库的名称，也可以是含正式名称和可选官网链接的对象。`parents` 每项使用模型的实际名称和版本。模型可选字段使用 SQLite 列名，多选字段传 JSON 数组。 [SQLite 字段定义](../sql/schema.sql)
+
+`weight_bits` 使用正数数组，例如 `[2.5, 3, 8]`。已核验的 `precisions` 全部对应同一档位时，入库会补齐缺少的位宽。来源确认当前记录另有档位时，核验批次填写该记录确认过的全部档位，以便保留已有选项并补入新值。 [精度与位宽规则](spec/agent-workflow.md#二精度与位宽)
 
 ```json
 {

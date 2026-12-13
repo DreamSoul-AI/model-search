@@ -24,16 +24,22 @@ FIELDS = {
         'name': '名称', 'version': '版本', 'publisher_id': '发布方', 'channels': '渠道',
         'parents': '主模型', 'variant_type': '变体类型', 'input_modalities': '输入',
         'output_modalities': '输出', 'runtimes': '运行框架', 'scale': '规模',
-        'precisions': '精度', 'task_types': '任务类型', 'license': '开放与许可',
+        'precisions': '精度', 'weight_bits': '位宽', 'task_types': '任务类型', 'license': '开放与许可',
         'url': '链接', 'description': '简介', 'limitations': '限制或缺失',
     },
 }
 MULTI = {'channel_types', 'collection_targets', 'input_modalities', 'output_modalities',
-         'runtimes', 'precisions', 'task_types'}
+         'runtimes', 'precisions', 'weight_bits', 'task_types'}
 SINGLE = {'variant_type', 'license'}
 LINKS = {'publisher_id': 'publishers', 'channels': 'channels', 'parents': 'models'}
 RELATIONS = {'channels': ('model_channels', 'channel_id'),
              'parents': ('model_parents', 'parent_model_id')}
+WEIGHT_BITS_BY_PRECISION = {
+    'FP32': 32, 'BF16': 16, 'FP16': 16,
+    'FP8': 8, 'INT8': 8, 'Q8_0': 8, 'Q6_K': 6, 'Q5_K_M': 5,
+    'FP4': 4, 'MXFP4': 4, 'NVFP4': 4, 'INT4': 4, 'NF4': 4, 'Q4_K_M': 4, 'IQ4_XS': 4,
+    'Q5_1': 5, 'Q2_K_S': 2, 'IQ2_M': 2, 'IQ3_XS': 3, 'Q1_0': 1,
+}
 
 
 @dataclass
@@ -65,6 +71,58 @@ def strings(value):
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ValueError('多选字段应为字符串数组。')
     return sorted(set(value))
+
+
+def nominal_weight_bits(precisions, limitations=None):
+    for line in (limitations or '').splitlines():
+        fields, separator, _ = line.partition('｜')
+        if separator and {'精度', '位宽'} & {field.strip() for field in fields.split('、')}:
+            return None
+    widths = {WEIGHT_BITS_BY_PRECISION.get(precision) for precision in precisions or ()}
+    return next(iter(widths)) if len(widths) == 1 else None
+
+
+def weight_bits_values(value):
+    if value is None:
+        return []
+    values = value if isinstance(value, list) else [value]
+    widths = set()
+    for width in values:
+        if isinstance(width, str) and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.[0-9]+)?', width):
+            width = float(width) if '.' in width else int(width)
+        if isinstance(width, float) and width.is_integer():
+            width = int(width)
+        if type(width) not in (int, float) or not 0 < width < 2**63:
+            raise ValueError('位宽的每个值应为正数。')
+        widths.add(width)
+    return sorted(widths)
+
+
+def stored_weight_bits(value):
+    return weight_bits_values(json.loads(value) if isinstance(value, str) else value)
+
+
+def previous_baseline(previous):
+    baseline = json.loads(previous['baseline']) if previous else {}
+    if 'weight_bits' in baseline:
+        baseline['weight_bits'] = weight_bits_values(baseline['weight_bits'])
+    return baseline
+
+
+def ensure_weight_bits_column(db):
+    columns = {row['name']: row['type'].upper() for row in db.execute('PRAGMA table_info(models)')}
+    column_type = columns.get('weight_bits')
+    if column_type is None:
+        db.execute('ALTER TABLE models ADD COLUMN weight_bits TEXT')
+    elif column_type == 'INTEGER':
+        db.execute('ALTER TABLE models RENAME COLUMN weight_bits TO previous_weight_bits')
+        db.execute('ALTER TABLE models ADD COLUMN weight_bits TEXT')
+        existing = db.execute('SELECT id, previous_weight_bits FROM models WHERE previous_weight_bits IS NOT NULL').fetchall()
+        db.executemany('UPDATE models SET weight_bits = ? WHERE id = ?',
+                       ((dump(weight_bits_values(row['previous_weight_bits'])), row['id']) for row in existing))
+        db.execute('ALTER TABLE models DROP COLUMN previous_weight_bits')
+    elif column_type != 'TEXT':
+        raise ValueError('SQLite 位宽字段类型无法识别。')
 
 
 def key_for(table, values):
@@ -132,6 +190,8 @@ def remote_values(table, row):
         value = row.get(field)
         if column in LINKS:
             values[column] = sorted({link['id'] for link in (value or [])})
+        elif column == 'weight_bits':
+            values[column] = weight_bits_values(value)
         elif column in MULTI:
             values[column] = strings(value or [])
         elif column in SINGLE:
@@ -176,9 +236,16 @@ def local_records(db):
     ids = {table: {} for table in TABLES}
     for table in TABLES:
         for row in db.execute(f'SELECT * FROM {table}'):
-            values = {column: (strings(json.loads(row[column])) if row[column] else [])
-                      if column in MULTI else text_value(column, row[column])
-                      for column in FIELDS[table] if column not in LINKS}
+            values = {}
+            for column in FIELDS[table]:
+                if column in LINKS:
+                    continue
+                if column == 'weight_bits':
+                    values[column] = stored_weight_bits(row[column]) if column in row.keys() else []
+                elif column in MULTI:
+                    values[column] = strings(json.loads(row[column])) if row[column] else []
+                else:
+                    values[column] = text_value(column, row[column])
             if table == 'models':
                 publisher_id = row['publisher_id']
                 values['publisher_id'] = [ids['publishers'][publisher_id]] if publisher_id is not None else []
@@ -218,7 +285,7 @@ def save_state(db, token, snapshot, local, state):
             previous = state[table].get(record.id)
             if not remote or (previous and not same_identity(previous, key, remote)):
                 continue
-            baseline = json.loads(previous['baseline']) if previous else {}
+            baseline = previous_baseline(previous)
             baseline.update({field: value for field, value in record.values.items()
                              if value == remote.values[field]})
             db.execute('''INSERT INTO feishu_sync_state VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -231,6 +298,7 @@ def same_identity(previous, key, remote):
 
 
 def import_records(db, client, snapshot):
+    ensure_weight_bits_column(db)
     before = local_records(db)
     state = get_state(db, client.token, snapshot)
     detached = identity_conflicts(before, state, snapshot)
@@ -293,7 +361,7 @@ def build_plan(local, state, snapshot, token):
                 creates.append({'table': table, 'key': key, 'values': record.values})
                 continue
             previous = state[table].get(record.id)
-            baseline = json.loads(previous['baseline']) if previous else {}
+            baseline = previous_baseline(previous)
             before, after = {}, {}
             for field, value in record.values.items():
                 current = remote.values[field]
@@ -328,6 +396,8 @@ def validate_changes(plan, snapshot):
             if value and (column in MULTI or column in SINGLE):
                 choices = {option['name'] for option in snapshot.fields[table][column]['options']}
                 values = {value} if column in SINGLE else set(value)
+                if column == 'weight_bits':
+                    values = {str(width) for width in value}
                 if not values <= choices:
                     raise ValueError(f'{change["key"]} 的「{FIELDS[table][column]}」有未知选项。')
 
@@ -338,6 +408,8 @@ def write_values(snapshot, table, values):
         if column in LINKS:
             target_table = snapshot.records[LINKS[column]]
             value = [{'id': target_table[key].id} for key in value]
+        elif column == 'weight_bits':
+            value = [str(width) for width in value]
         elif column in SINGLE:
             value = [value] if value else []
         result[snapshot.fields[table][column]['id']] = value
@@ -428,6 +500,8 @@ def run(args, client, db_path):
         db.execute('BEGIN' if mode == 'ro' else 'BEGIN IMMEDIATE')
         if args.action == 'import':
             return import_records(db, client, snapshot)
+        if args.action == 'push':
+            ensure_weight_bits_column(db)
         local = local_records(db)
         state = get_state(db, client.token, snapshot)
         plan = build_plan(local, state, snapshot, client.token)
