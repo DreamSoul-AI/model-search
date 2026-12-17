@@ -138,6 +138,8 @@
 
 ## Workspace 采用记录
 
+- 2026-12-18 按 Workspace f7bf3b786ca49090b5f5b17b07ed5d136f4101e4 更新 dev 的通用调研工程依据文件名及导航链接。gyd 当前没有对应调研正文，未改。
+
 
 
 - 来源 [Workspace 098bd2e](https://github.com/DreamSoul-AI/workspace/tree/098bd2eccf23eb1e6d77a3eec6db51e6bc387daf)。采用范围为Learnings 命名与分发、文档规范配置、长作业检查点与恢复、调研、研究计划与研究结论归档、发布前分支对齐。项目专用流程见本文件。
