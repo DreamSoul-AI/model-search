@@ -59,6 +59,50 @@ def entry_url(value):
     return markdown[1] if markdown else value
 
 
+HUB_CHANNELS = {'huggingface.co': 'Hugging Face', 'modelscope.cn': 'ModelScope', 'github.com': 'GitHub'}
+
+
+def site_key(url):
+    address = urlsplit(url.strip())
+    host = address.netloc.lower().removeprefix('www.')
+    return f'{host}{address.path.rstrip("/")}'.casefold()
+
+
+def hub_account(url):
+    """渠道账号主页。模型页、组织页都归结到账号本身；不是这三个渠道时返回空。"""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    address = urlsplit(url.strip())
+    host = address.netloc.lower().removeprefix('www.')
+    channel = HUB_CHANNELS.get(host)
+    parts = [part for part in address.path.split('/') if part]
+    if not channel or not parts:
+        return None
+    if host == 'modelscope.cn':
+        if parts[0] not in ('models', 'organization', 'profile') or len(parts) < 2:
+            return None
+        owner = parts[1]
+        home = f'https://www.modelscope.cn/organization/{owner}'
+    else:
+        owner = parts[0]
+        home = f'https://huggingface.co/{owner}' if host == 'huggingface.co' else f'https://github.com/{owner}'
+    return channel, home
+
+
+def repo_name(url):
+    """Hugging Face 或 ModelScope 仓库地址里的仓库名。"""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    address = urlsplit(url.strip())
+    host = address.netloc.lower().removeprefix('www.')
+    parts = [part for part in address.path.split('/') if part]
+    if host == 'huggingface.co' and len(parts) >= 2:
+        return parts[1]
+    if host == 'modelscope.cn' and len(parts) >= 3 and parts[0] == 'models':
+        return parts[2]
+    return None
+
+
 def channel_url(value):
     if not isinstance(value, str) or not value:
         return ''
@@ -88,8 +132,13 @@ class SameHostRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, *, follow_same_host=True):
-    request = Request(public_endpoint(url), headers={'User-Agent': USER_AGENT})
+def fetch(url, *, follow_same_host=True, body=None, method=None):
+    headers = {'User-Agent': USER_AGENT}
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+    request = Request(public_endpoint(url), headers=headers,
+                      method=method or ('PUT' if body is not None else 'GET'),
+                      data=None if body is None else body.encode('utf-8'))
     address = urlsplit(request.full_url)
     addresses = socket.getaddrinfo(address.hostname, address.port or 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ip_address(item[4][0]).is_global for item in addresses):
@@ -102,8 +151,10 @@ def fetch(url, *, follow_same_host=True):
         if not curl or not isinstance(error.reason, ssl.SSLCertVerificationError):
             raise
         # Windows curl can use its native certificate store. TLS verification still applies.
+        put = [] if body is None else ['--request', method or 'PUT', '--header', 'Content-Type: application/json',
+                                       '--data-binary', body]
         result = subprocess.run([curl, '--disable', '--proto', '=https', '--fail', '--silent', '--show-error',
-                                 '--max-time', '25', '--max-filesize', '8000000',
+                                 '--max-time', '25', '--max-filesize', '8000000', *put,
                                  '--user-agent', USER_AGENT, '--write-out', '\n%{http_code}\n%{redirect_url}',
                                  request.full_url],
                                 capture_output=True, timeout=30, check=False)
@@ -143,22 +194,6 @@ def github_repo(value):
     return quote(value, safe='/')
 
 
-def hf_version(repo, revision, get):
-    if not revision:
-        raise ValueError('模型列表未返回发布仓库的 revision。')
-    refs_url = f'https://huggingface.co/api/models/{quote(repo, safe="/")}/refs'
-    tags = json.loads(get(refs_url))['tags']
-    if not isinstance(tags, list):
-        raise ValueError('版本接口未返回有效的标签列表。')
-    if not tags:
-        return 'default'
-    matching = {item['name'] for item in tags if item['targetCommit'] == revision
-                and isinstance(item['name'], str) and item['name'].strip()}
-    if len(matching) != 1:
-        raise ValueError('无法从版本标签中唯一识别当前 revision。')
-    return next(iter(matching))
-
-
 def hugging_face(source, channel, limit, cutoff, get):
     author = source.get('author')
     if author is not None and not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]*', author):
@@ -166,16 +201,18 @@ def hugging_face(source, channel, limit, cutoff, get):
     if source.get('accept_native') and not author:
         raise ValueError('Hugging Face 自动入库需要指定已核验的 author。')
     sort = source.get('sort', 'createdAt')
-    if sort not in ('createdAt', 'lastModified'):
-        raise ValueError('Hugging Face sort 应为 createdAt 或 lastModified。')
+    if sort not in ('createdAt', 'lastModified', 'trendingScore'):
+        raise ValueError('Hugging Face sort 应为 createdAt、lastModified 或 trendingScore。')
     params = {'sort': sort, 'direction': -1, 'limit': limit + 1,
-              'expand': ['cardData', 'createdAt', 'lastModified', 'disabled', 'private', 'sha', 'tags']}
+              'expand': ['cardData', 'createdAt', 'downloadsAllTime', 'lastModified', 'likes',
+                         'disabled', 'private', 'sha', 'tags']}
     if author:
         params['author'] = author
     rows = json.loads(get('https://huggingface.co/api/models?' + urlencode(params, doseq=True)))
     if not isinstance(rows, list):
         raise ValueError('Hugging Face 返回了非列表结果。')
-    rows = recent(rows, sort, cutoff)
+    if sort != 'trendingScore':
+        rows = recent(rows, sort, cutoff)
     models, leads = [], []
     for row in rows[:limit]:
         repo = row['id']
@@ -189,19 +226,36 @@ def hugging_face(source, channel, limit, cutoff, get):
         variant = (card.get('base_model') or card.get('base_model_relation')
                    or any(tag.startswith(('base_model:', 'adapter:', 'quantized:')) for tag in tags)
                    or any(VARIANT_HINT.search(tag) for tag in [name, *tags]))
+        downloads = row.get('downloadsAllTime')
+        likes = row.get('likes')
+        downloads = downloads if type(downloads) is int and downloads >= 0 else None
+        likes = likes if type(likes) is int and likes >= 0 else None
         lead = {'channel': channel, 'title': repo, 'url': url, 'created_at': row.get('createdAt'),
-                'revision': row.get('sha'), 'base_model': card.get('base_model')}
+                'downloads': downloads, 'likes': likes, 'revision': row.get('sha'),
+                'base_model': card.get('base_model'), 'variant': bool(variant),
+                'license': card.get('license') if isinstance(card.get('license'), str) else None}
         if not (source.get('accept_native') is True and card and row.get('createdAt') and not variant):
-            leads.append(lead | {'reason': '请核实模型身份、版本和直接上游。'})
+            leads.append(lead | {'reason': '请核实模型身份和直接上游。'})
             continue
-        try:
-            version = hf_version(repo, row.get('sha'), get)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-            leads.append(lead | {'reason': f'请核实发布版本：{error}'})
-            continue
-        model_url = url if version == 'default' else f'{url}/tree/{quote(version, safe="")}'
-        model = {'name': name, 'version': version, 'publisher': source['publisher'],
-                 'channel': channel, 'source_url': model_url, 'url': model_url}
+        publisher = source['publisher']
+        if isinstance(publisher, str):
+            publisher = {'name': publisher}
+        else:
+            publisher = dict(publisher)
+        account_url = f'https://huggingface.co/{repo.split("/")[0]}'
+        accounts = [dict(item) for item in publisher.get('accounts') or []]
+        if not any(item.get('url') == account_url for item in accounts):
+            accounts.append({'channel': channel, 'url': account_url})
+        publisher['accounts'] = accounts
+        model = {'name': name, 'publisher': publisher, 'channels': [channel],
+                 'source_url': url, 'url': [url]}
+        created = utc_date(row.get('createdAt'))
+        if created is not None:
+            model['published_at'] = created.date().isoformat()
+        if downloads is not None:
+            model['downloads'] = downloads
+        if likes is not None:
+            model['likes'] = likes
         gaps = ['输入、输出、运行框架、规模、精度、任务类型｜已读取模型卡结构化元数据，字段待按正文或发布配置核实。']
         license_name = card.get('license')
         if isinstance(license_name, str) and license_name.lower() in LICENSES:
@@ -213,6 +267,195 @@ def hugging_face(source, channel, limit, cutoff, get):
         model['limitations'] = '\n'.join(gaps)
         models.append(model)
     return models, leads, len(rows) > limit
+
+
+MODELSCOPE = 'https://www.modelscope.cn'
+HOSTED = ('huggingface.co', 'modelscope.cn')
+HF_RESERVED = {'api', 'blog', 'collections', 'datasets', 'docs', 'models', 'organizations', 'papers', 'spaces'}
+
+
+def count_value(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def modelscope_catalog(channel, limit, cutoff, get, sort='GmtCreated'):
+    """ModelScope 全站模型。GmtCreated 按创建时间从新到旧，Default 是平台首页的推荐顺序，不按日期截断。"""
+    body = json.dumps({'PageSize': limit + 1, 'PageNumber': 1, 'SortBy': sort})
+    payload = json.loads(get(f'{MODELSCOPE}/api/v1/dolphin/models', body=body))
+    rows = ((payload.get('Data') or {}).get('Model') or {}).get('Models')
+    if payload.get('Code') not in (200, None) or not isinstance(rows, list):
+        raise ValueError('ModelScope 返回了非列表结果。')
+    fresh = []
+    for row in rows:
+        created = row.get('CreatedTime')
+        created = datetime.fromtimestamp(created, timezone.utc) if type(created) is int else None
+        if created is None or sort != 'GmtCreated' or created >= cutoff:
+            fresh.append((row, created))
+    leads = []
+    for row, created in fresh[:limit]:
+        owner, name = row.get('Path'), row.get('Name')
+        if not isinstance(owner, str) or not isinstance(name, str) or not REPO_ID.fullmatch(f'{owner}/{name}'):
+            continue
+        tags = [tag for tag in row.get('Tags') or [] if isinstance(tag, str)]
+        variant = bool(row.get('BaseModel') or row.get('BaseModelRelation')
+                       or any(VARIANT_HINT.search(tag) for tag in [name, *tags]))
+        license_name = row.get('License')
+        leads.append({'channel': channel, 'title': f'{owner}/{name}', 'url': f'{MODELSCOPE}/models/{owner}/{name}',
+                      'created_at': created.isoformat() if created else None,
+                      'downloads': count_value(row.get('Downloads')), 'likes': count_value(row.get('Stars')),
+                      'base_model': row.get('BaseModel') or None, 'variant': variant,
+                      'license': license_name if isinstance(license_name, str) and license_name else None,
+                      'reason': '请核实模型身份和直接上游。'})
+    return leads, len(fresh) > limit
+
+
+def hosted_repo(url):
+    """托管渠道上的模型仓库地址拆成 (主机, 账号, 仓库名)，不是仓库页时返回空。"""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    address = urlsplit(url.strip())
+    host = address.netloc.lower().removeprefix('www.')
+    parts = [part for part in address.path.split('/') if part]
+    if host == 'huggingface.co' and len(parts) >= 2 and parts[0] not in HF_RESERVED:
+        owner, repo = parts[0], parts[1]
+    elif host == 'modelscope.cn' and len(parts) >= 3 and parts[0] == 'models':
+        owner, repo = parts[1], parts[2]
+    else:
+        return None
+    return (host, owner, repo) if REPO_ID.fullmatch(f'{owner}/{repo}') else None
+
+
+def repo_page(host, owner, repo):
+    if host == 'huggingface.co':
+        return f'https://huggingface.co/{owner}/{repo}'
+    return f'{MODELSCOPE}/models/{owner}/{repo}'
+
+
+def find_repo(host, owner, repo, get):
+    """按「账号/仓库名」在该渠道查同一个仓库，没有时返回空。"""
+    requested_owner, requested_repo = owner, repo
+    try:
+        if host == 'huggingface.co':
+            query = urlencode({'expand': ['downloadsAllTime', 'likes']}, doseq=True)
+            row = json.loads(get(f'https://huggingface.co/api/models/{quote(owner)}/{quote(repo)}?{query}'))
+            repo_id = row.get('id') if isinstance(row, dict) else None
+            if (not isinstance(repo_id, str) or not REPO_ID.fullmatch(repo_id)
+                    or row.get('private') or row.get('disabled')):
+                return None
+            owner, repo = repo_id.split('/')
+            downloads, likes = row.get('downloadsAllTime'), row.get('likes')
+        else:
+            payload = json.loads(get(f'{MODELSCOPE}/api/v1/models/{quote(owner)}/{quote(repo)}'))
+            data = payload.get('Data') if isinstance(payload, dict) else None
+            if not payload.get('Success') or not isinstance(data, dict) or not data:
+                return None
+            owner, repo = data.get('Path') or owner, data.get('Name') or repo
+            downloads, likes = data.get('Downloads'), data.get('Stars')
+    except HTTPError as error:
+        # Hugging Face 对不存在的仓库返回 401。
+        if error.code in (401, 404):
+            return None
+        raise
+    requested = f'{requested_owner}/{requested_repo}'.casefold()
+    # 改过名的仓库会跳到新名字，仓库名不同不算同一模型。
+    if f'{owner}/{repo}'.casefold() != requested:
+        return None
+    url = repo_page(host, owner, repo)
+    try:
+        # ModelScope 仓库页由前端渲染，不存在的仓库也返回 200，存在与否以上面的接口为准。
+        get(url)
+    except HTTPError as error:
+        if error.code in (401, 403, 404):
+            return None
+        raise
+    return {'url': url, 'account': hub_account(url)[1],
+            'downloads': count_value(downloads), 'likes': count_value(likes)}
+
+
+def modelscope_org(owner, get):
+    """ModelScope 组织页写的官网、社交账号，以及是否标明 mirror。个人账号没有组织页。"""
+    try:
+        payload = json.loads(get(f'{MODELSCOPE}/api/v1/organizations/{quote(owner)}/detail'))
+    except HTTPError as error:
+        if error.code in (400, 404):
+            return None
+        raise
+    org = ((payload.get('Data') or {}).get('organization') or {}) if isinstance(payload, dict) else {}
+    if not org:
+        return None
+    full_name = (org.get('FullName') or '').strip()
+    social = [item.get('url') for item in org.get('SocialLinks') or [] if isinstance(item, dict)]
+    links = []
+    for link in (org.get('GithubAddress'), org.get('DisplayUrl'), *social):
+        if isinstance(link, str) and link.strip().startswith('https://') and link.strip() not in links:
+            links.append(link.strip())
+    return {'name': org.get('Name') or owner, 'full_name': full_name, 'links': links,
+            'mirror': bool(re.search(r'mirror|镜像', full_name, re.I))}
+
+
+def account_owner(url):
+    """托管渠道账号主页拆成 (主机, 账号)。"""
+    account = hub_account(url)
+    if not account:
+        return None
+    address = urlsplit(account[1])
+    host = address.netloc.lower().removeprefix('www.')
+    return (host, address.path.rstrip('/').rsplit('/', 1)[-1]) if host in HOSTED else None
+
+
+def cross_channel(items, hosted, get, account_groups=(), workers=6):
+    """到渠道表里的其他托管渠道查同一个仓库：先查同名账号，再查同一发布方在那个渠道登记的账号。
+    hosted 为 {主机: 渠道名}；account_groups 每组是同一发布方登记的账号主页。"""
+    aliases = {}
+    for group in account_groups:
+        owners = [owner for owner in map(account_owner, group) if owner]
+        for host, owner in owners:
+            aliases.setdefault((host, owner.casefold()), []).extend(
+                item for item in owners if item[0] != host)
+    entries, seen = [], set()
+    for item in items:
+        parsed = hosted_repo(item.get('url'))
+        if not parsed or parsed[0] not in hosted:
+            continue
+        page = repo_page(*parsed)
+        if page in seen:
+            continue
+        seen.add(page)
+        entries.append((parsed, {'source_url': page, 'channel': hosted[parsed[0]],
+                                 'account': hub_account(page)[1], 'matches': [], 'errors': []}))
+    orgs = {}
+
+    def org_of(owner):
+        if owner not in orgs:
+            orgs[owner] = modelscope_org(owner, get)
+        return orgs[owner]
+
+    def check(pair):
+        (host, owner, repo), entry = pair
+        try:
+            if host == 'modelscope.cn':
+                entry['org'] = org_of(owner)
+            for other, channel in hosted.items():
+                if other == host:
+                    continue
+                owners = [owner] + [name for alias_host, name in aliases.get((host, owner.casefold()), [])
+                                    if alias_host == other]
+                tried = set()
+                for candidate in owners:
+                    if candidate.casefold() in tried:
+                        continue
+                    tried.add(candidate.casefold())
+                    found = find_repo(other, candidate, repo, get)
+                    if found:
+                        if other == 'modelscope.cn':
+                            found['org'] = org_of(hosted_repo(found['url'])[1])
+                        entry['matches'].append({'channel': channel, **found})
+        except SOURCE_FAILURES as error:
+            entry['errors'].append(str(error))
+        return entry
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(check, entries))
 
 
 def github_releases(source, channel, limit, cutoff, get):
@@ -352,7 +595,7 @@ def bounded_int(value, name, maximum):
     return value
 
 
-def scan_channel(channel, link, sources, now, default_days, default_limit, get):
+def scan_channel(channel, link, sources, now, default_days, default_limit, get, catalog_limit=50):
     models, leads, reports, errors = [], [], [], []
     for source in sources:
         source_id = source.get('id') or channel
@@ -377,15 +620,28 @@ def scan_channel(channel, link, sources, now, default_days, default_limit, get):
         url = public_endpoint(entry_url(link))
         cutoff = now - timedelta(days=default_days)
         site = urlsplit(url)
-        if site.hostname == 'huggingface.co' and site.path.rstrip('/') in ('', '/models'):
-            method = 'huggingface_catalog'
-            _, candidates, has_more = hugging_face({}, channel, default_limit, cutoff, get)
+        host = (site.hostname or '').removeprefix('www.')
+        catalog = host in HOSTED and site.path.rstrip('/') in ('', '/models')
+        from research_listings import listing_channel
+        if catalog and host == 'huggingface.co':
+            # 热门列表里的模型多数在其他渠道也有仓库；最新列表只留少量，尽早看到新发布。
+            lists = [('huggingface_trending', lambda: hugging_face({'sort': 'trendingScore'}, channel, catalog_limit, cutoff, get)[1:]),
+                     ('huggingface_newest', lambda: hugging_face({}, channel, default_limit, cutoff, get)[1:])]
+        elif catalog:
+            lists = [('modelscope_trending', lambda: modelscope_catalog(channel, catalog_limit, cutoff, get, 'Default')),
+                     ('modelscope_newest', lambda: modelscope_catalog(channel, default_limit, cutoff, get))]
+        elif listing_channel(channel):
+            lists = []
         else:
-            method = 'registered_page'
-            candidates, has_more, url = registered_page(url, channel, default_limit, cutoff, get)
-        leads.extend(candidates)
-        reports.append({'id': source_id, 'channel': channel, 'method': method, 'url': url,
-                        'model_leads': len(candidates), 'has_more': has_more})
+            lists = [('registered_page', None)]
+        for method, read in lists:
+            if read is None:
+                candidates, has_more, url = registered_page(url, channel, default_limit, cutoff, get)
+            else:
+                candidates, has_more = read()
+            leads.extend(candidates)
+            reports.append({'id': source_id if len(lists) == 1 else f'{source_id} / {method}', 'channel': channel,
+                            'method': method, 'url': url, 'model_leads': len(candidates), 'has_more': has_more})
     except SOURCE_FAILURES as error:
         errors.append({'source': source_id, 'channel': channel, 'url': link, 'error': str(error)})
 
@@ -394,19 +650,36 @@ def scan_channel(channel, link, sources, now, default_days, default_limit, get):
     for lead in leads:
         if lead['url'].split('/tree/', 1)[0] not in model_urls:
             unique_leads.setdefault(lead['url'], lead)
+    listings = []
+    from research_listings import collect_listings, listing_channel
+    listing_method = listing_channel(channel)
+    if listing_method:
+        source_id = f'{channel} / 渠道表'
+        try:
+            found, listing_errors, source, method = collect_listings(channel, get)
+            listings.extend(found)
+            reports.append({'id': source_id, 'channel': channel, 'method': method, 'url': source,
+                            'model_leads': len(found), 'has_more': False})
+            for item in listing_errors:
+                errors.append({'source': source_id, 'channel': channel, 'url': item.get('url'),
+                               'error': item.get('error')})
+        except SOURCE_FAILURES as error:
+            errors.append({'source': source_id, 'channel': channel, 'url': link, 'error': str(error)})
+
     status = ('partial' if reports else 'failed') if errors else 'scanned'
     coverage = {'channel': channel, 'url': link, 'status': status, 'model_leads': len(unique_leads),
-                'models': len(models)}
-    return models, unique_leads.values(), reports, errors, coverage
+                'models': len(models), 'listings': len(listings)}
+    return models, unique_leads.values(), reports, errors, coverage, listings
 
 
-def collect(config, channels, get=fetch, now=None):
+def collect(config, channels, get=fetch, now=None, account_groups=()):
     """Scan every SQLite channel, plus any targeted collectors configured for it."""
     now = now or datetime.now(timezone.utc)
     default_days = bounded_int(config.get('lookback_days', 7), 'lookback_days', 365)
     default_limit = bounded_int(config.get('channel_lead_limit', 15), 'channel_lead_limit', 99)
+    catalog_limit = bounded_int(config.get('catalog_limit', 50), 'catalog_limit', 99)
     result = {'batch': {'models': []}, 'model_leads': [], 'sources': [], 'errors': [],
-              'channel_coverage': [], 'notices': []}
+              'channel_coverage': [], 'notices': [], 'cross_channel': [], 'channel_listings': []}
     grouped = {channel: [] for channel in channels}
     sources = config.get('sources', [])
     if not isinstance(sources, list) or any(not isinstance(source, dict) for source in sources):
@@ -421,13 +694,28 @@ def collect(config, channels, get=fetch, now=None):
         else:
             result['errors'].append({'source': source_id, 'error': f'采集配置在本地渠道表中找不到「{channel}」。'})
     with ThreadPoolExecutor(max_workers=4) as workers:
-        pending = [workers.submit(scan_channel, name, link, grouped[name], now, default_days, default_limit, get)
+        pending = [workers.submit(scan_channel, name, link, grouped[name], now, default_days, default_limit, get,
+                                  catalog_limit)
                    for name, link in channels.items()]
         for task in pending:
-            models, leads, reports, errors, coverage = task.result()
+            models, leads, reports, errors, coverage, listings = task.result()
             result['batch']['models'].extend(models)
             result['model_leads'].extend(leads)
             result['sources'].extend(reports)
             result['errors'].extend(errors)
             result['channel_coverage'].append(coverage)
+            result['channel_listings'].extend(listings)
+    hosted = {}
+    for name, link in channels.items():
+        host = urlsplit(entry_url(link or '').strip()).netloc.lower().removeprefix('www.')
+        if host in HOSTED:
+            hosted.setdefault(host, name)
+    if len(hosted) > 1:
+        items = [{'url': model['source_url']} for model in result['batch']['models']] + result['model_leads']
+        result['cross_channel'] = cross_channel(items, hosted, get, account_groups)
+        found = {entry['source_url']: [match['url'] for match in entry['matches']] for entry in result['cross_channel']}
+        for lead in result['model_leads']:
+            parsed = hosted_repo(lead['url'])
+            if parsed and found.get(repo_page(*parsed)):
+                lead['other_channels'] = found[repo_page(*parsed)]
     return result

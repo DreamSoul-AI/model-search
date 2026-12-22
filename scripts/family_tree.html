@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模型家族</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f6f7;
+      --paper: #ffffff;
+      --ink: #1f2329;
+      --muted: #646a73;
+      --faint: #8f959e;
+      --line: #dee0e3;
+      --grid: #eff0f1;
+      --hover: #f5f6f7;
+      --open: #f0f4ff;
+      --group: #fafbfc;
+      --accent: #3370ff;
+      --indent: 22px;
+      --thead-h: 36px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--ink);
+      font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 20px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .status { color: var(--faint); font-size: 13px; }
+    .search {
+      position: relative;
+      margin-left: auto;
+      width: min(100%, 280px);
+    }
+    .search svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      width: 14px;
+      height: 14px;
+      transform: translateY(-50%);
+      color: var(--faint);
+      pointer-events: none;
+    }
+    input[type="search"] {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px 0 30px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: inherit;
+      font: inherit;
+    }
+    input[type="search"]:hover { border-color: #bbbfc4; }
+    input[type="search"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.15); }
+    main { flex: 1; min-height: 0; padding: 16px 20px 20px; }
+    .sheet {
+      height: 100%;
+      overflow: auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .table { width: max-content; min-width: 100%; }
+    .row {
+      display: grid;
+      grid-template-columns:
+        360px 64px 156px 104px 140px 220px 100px 120px 120px
+        180px 88px 160px 80px 170px 140px 60px 112px 80px;
+      align-items: stretch;
+      min-height: 40px;
+      border-bottom: 1px solid var(--grid);
+    }
+    .row > div {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      padding: 0 12px;
+      overflow: hidden;
+      white-space: nowrap;
+      border-right: 1px solid var(--grid);
+    }
+    .row > div:last-child { border-right: 0; }
+    .row > div:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background: var(--paper);
+      border-right: 1px solid var(--line);
+    }
+    .clip { overflow: hidden; text-overflow: ellipsis; }
+    .thead {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      height: var(--thead-h);
+      min-height: 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .thead > div:first-child { background: var(--bg); }
+    .row > div.num { justify-content: flex-end; font-variant-numeric: tabular-nums; }
+    .model.expandable { cursor: pointer; }
+    .model:hover, .model:hover > div:first-child { background: var(--hover); }
+    .model.open, .model.open > div:first-child { background: var(--open); }
+    .muted { color: var(--muted); }
+    .faint { color: var(--faint); }
+    .namecell { gap: 4px; }
+    .caret {
+      flex: 0 0 20px;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .caret:hover { background: #e4e5e7; color: var(--ink); }
+    .caret svg { width: 12px; height: 12px; transition: transform 0.15s; }
+    .open > .namecell .caret svg, .section-head.open .caret svg { transform: rotate(90deg); }
+    .caret.leaf { visibility: hidden; }
+    .caret:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .depth-0 .name { font-weight: 600; }
+    .mono { font: 12px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--muted); }
+    .tags { gap: 4px; }
+    .tag {
+      flex: 0 0 auto;
+      max-width: 100%;
+      padding: 0 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      line-height: 22px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .t-blue { background: #e1eaff; color: #245bdb; }
+    .t-green { background: #d9f5d6; color: #237b19; }
+    .t-cyan { background: #d5f6f2; color: #078372; }
+    .t-purple { background: #ece2fe; color: #6425d0; }
+    .t-wathet { background: #d9f3fd; color: #037eaa; }
+    .t-violet { background: #f8def8; color: #a121a1; }
+    .t-orange { background: #feead2; color: #b26206; }
+    .t-red { background: #fde2e2; color: #c02a26; }
+    .t-lime { background: #eef6c6; color: #667a00; }
+    .t-yellow { background: #faf1d1; color: #946b00; }
+    .t-indigo { background: #e0e9ff; color: #3451b2; }
+    .t-gray { background: #eff0f1; color: #646a73; }
+    a.open-link { color: var(--accent); text-decoration: none; font-size: 13px; }
+    a.open-link:hover { text-decoration: underline; }
+    .section-head {
+      position: sticky;
+      top: var(--thead-h);
+      z-index: 2;
+      min-height: 40px;
+      background: var(--group);
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+      user-select: none;
+    }
+    .section-head:hover { background: var(--hover); }
+    .band {
+      position: sticky;
+      left: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: inherit;
+      padding: 0 12px;
+      white-space: nowrap;
+    }
+    .section-title { font-weight: 600; }
+    .badge {
+      padding: 0 6px;
+      border-radius: 10px;
+      background: #e4e5e7;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 18px;
+      font-variant-numeric: tabular-nums;
+    }
+    .section-hint { color: var(--faint); font-size: 12px; }
+    .group-label {
+      min-height: 30px;
+      border-bottom: 1px solid var(--grid);
+      color: var(--faint);
+      font-size: 12px;
+    }
+    .group-label .band { gap: 6px; }
+    .note {
+      min-height: 36px;
+      border-bottom: 1px solid var(--grid);
+      color: var(--faint);
+      font-size: 13px;
+    }
+    .empty { padding: 48px 0; text-align: center; color: var(--faint); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>模型家族</h1>
+    <span id="status" class="status">正在读取…</span>
+    <label class="search">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+      <input id="q" type="search" placeholder="搜索名称或发布方" autocomplete="off" aria-label="搜索名称或发布方">
+    </label>
+  </header>
+  <main>
+    <div class="sheet">
+      <div class="table" role="treegrid" aria-label="模型家族">
+        <div id="thead" class="row thead" role="row"></div>
+        <div id="list"></div>
+      </div>
+    </div>
+  </main>
+  <script>
+    const status = document.querySelector('#status');
+    const list = document.querySelector('#list');
+    const search = document.querySelector('#q');
+    const CARET = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4.5 2.5 3.5 3.5-3.5 3.5"/></svg>';
+    const VARIANT_COLORS = {
+      '主体': 'blue', '微调': 'green', '继续训练': 'cyan', '偏好对齐': 'purple', '后训练': 'wathet',
+      '蒸馏': 'violet', '剪枝': 'orange', '权重编辑': 'red', '适配器': 'lime', '合并': 'yellow',
+      '格式转换': 'gray', '镜像': 'gray', '组件组合': 'indigo', '组件提取': 'indigo',
+      '随机初始化': 'gray', '量化': 'orange',
+    };
+    const PALETTE = ['blue', 'green', 'cyan', 'purple', 'wathet', 'violet', 'orange', 'lime', 'yellow', 'indigo', 'red'];
+    const INDENT = 22;
+    let timer = 0;
+    let request = 0;
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+
+    function hashColor(value) {
+      let hash = 0;
+      for (const char of String(value)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+      return PALETTE[hash % PALETTE.length];
+    }
+
+    function tag(value, color) {
+      return el('span', 'tag t-' + color, value);
+    }
+
+    function variantTag(value) {
+      return tag(value, VARIANT_COLORS[value] || 'gray');
+    }
+
+    function empty(cell) {
+      cell.classList.add('faint');
+      cell.textContent = '—';
+      return cell;
+    }
+
+    function textCell(value, className) {
+      const cell = el('div', className);
+      if (value == null || value === '') return empty(cell);
+      const span = el('span', 'clip', value);
+      cell.title = value;
+      cell.append(span);
+      return cell;
+    }
+
+    function numCell(value) {
+      const cell = el('div', 'num');
+      if (value == null) return empty(cell);
+      cell.textContent = value.toLocaleString('zh-CN');
+      return cell;
+    }
+
+    function tagsCell(values, color) {
+      const cell = el('div', 'tags');
+      if (!values || !values.length) return empty(cell);
+      values.forEach((value) => cell.append(tag(String(value), color || hashColor(value))));
+      cell.title = values.join('、');
+      return cell;
+    }
+
+    const COLUMNS = [
+      { title: '名称', render: null },
+      { title: '下游', num: true, render: (m) => {
+        const cell = numCell(m.descendant_count || null);
+        cell.title = m.descendant_count ? '从它做出来的全部后代' : '';
+        return cell;
+      } },
+      { title: '发布方', render: (m) => textCell(m.publisher, 'muted') },
+      { title: '发布时间', render: (m) => textCell(m.published_at, 'muted') },
+      { title: '渠道', render: (m) => tagsCell(m.channels, 'gray') },
+      { title: '主模型', render: (m) => {
+        if (m.parents && m.parents.length) return textCell(m.parents.map((p) => p.name).join('、'));
+        return empty(el('div'));
+      } },
+      { title: '变体类型', render: (m) => {
+        const cell = el('div', 'tags');
+        cell.append(variantTag(m.variant_type));
+        return cell;
+      } },
+      { title: '输入', render: (m) => tagsCell(m.inputs) },
+      { title: '输出', render: (m) => tagsCell(m.outputs) },
+      { title: '运行框架', render: (m) => tagsCell(m.runtimes) },
+      { title: '规模', render: (m) => textCell(m.scale) },
+      { title: '精度', render: (m) => tagsCell(m.precisions) },
+      { title: '位宽', render: (m) => textCell(m.weight_bits && m.weight_bits.length ? m.weight_bits.join(' · ') : null) },
+      { title: '任务类型', render: (m) => tagsCell(m.task_types) },
+      { title: '开放与许可', render: (m) => textCell(m.license) },
+      { title: '链接', render: (m) => {
+        const cell = el('div');
+        const href = String(m.url || '').split('\n').map((line) => line.trim()).find((line) => /^https?:\/\//i.test(line));
+        if (!href) return empty(cell);
+        const anchor = el('a', 'open-link', '打开');
+        anchor.href = href;
+        anchor.target = '_blank';
+        anchor.rel = 'noreferrer';
+        anchor.title = m.url;
+        anchor.addEventListener('click', (event) => event.stopPropagation());
+        cell.append(anchor);
+        return cell;
+      } },
+      { title: '下载量', num: true, render: (m) => numCell(m.downloads) },
+      { title: '收藏数', num: true, render: (m) => numCell(m.likes) },
+    ];
+
+    const thead = document.querySelector('#thead');
+    COLUMNS.forEach((column) => {
+      const cell = el('div', column.num ? 'num' : '', column.title);
+      cell.setAttribute('role', 'columnheader');
+      thead.append(cell);
+    });
+
+    function caret(label) {
+      const button = el('button', 'caret');
+      button.type = 'button';
+      button.innerHTML = CARET;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-expanded', 'false');
+      return button;
+    }
+
+    function bandRow(className, depth) {
+      const row = el('div', className);
+      const band = el('span', 'band');
+      band.style.paddingLeft = (12 + depth * INDENT) + 'px';
+      row.append(band);
+      return [row, band];
+    }
+
+    function noteRow(depth, text) {
+      const [row, band] = bandRow('note', depth + 1);
+      band.textContent = text;
+      return row;
+    }
+
+    function renderNode(model, depth) {
+      const node = el('div');
+      const row = el('div', 'row model depth-' + depth);
+      row.setAttribute('role', 'row');
+      const expandable = model.child_count > 0;
+      if (expandable) row.classList.add('expandable');
+
+      const nameCell = el('div', 'namecell');
+      nameCell.style.paddingLeft = (12 + depth * INDENT) + 'px';
+      const button = caret(expandable ? '展开 ' + model.name : '没有下一层');
+      if (!expandable) {
+        button.classList.add('leaf');
+        button.tabIndex = -1;
+      }
+      nameCell.title = model.name;
+      nameCell.append(button, el('span', 'name', model.name));
+      row.append(nameCell);
+      COLUMNS.slice(1).forEach((column) => row.append(column.render(model)));
+
+      const branch = el('div');
+      branch.hidden = true;
+      node.append(row, branch);
+
+      async function toggle() {
+        if (!expandable) return;
+        const open = !row.classList.contains('open');
+        row.classList.toggle('open', open);
+        button.setAttribute('aria-expanded', String(open));
+        branch.hidden = !open;
+        if (!open || node.dataset.loaded) return;
+        branch.replaceChildren(noteRow(depth, '加载中…'));
+        let data;
+        try {
+          const response = await fetch('/api/children?id=' + model.id);
+          if (!response.ok) throw new Error(String(response.status));
+          data = await response.json();
+        } catch (error) {
+          branch.replaceChildren(noteRow(depth, '没有打开，收起后再试'));
+          return;
+        }
+        branch.replaceChildren();
+        data.groups.forEach((group) => {
+          const [label, band] = bandRow('group-label', depth + 1);
+          band.append(variantTag(group.variant_type), el('span', null, group.rows.length + ' 个'));
+          branch.append(label);
+          group.rows.forEach((child) => branch.append(renderNode(child, depth + 1)));
+        });
+        node.dataset.loaded = '1';
+      }
+
+      button.addEventListener('click', (event) => { event.stopPropagation(); toggle(); });
+      row.addEventListener('click', toggle);
+      return node;
+    }
+
+    function renderSection(section) {
+      const block = el('section');
+      const [head, band] = bandRow('section-head open', 0);
+      const button = caret('收起 ' + section.title);
+      button.setAttribute('aria-expanded', 'true');
+      band.append(button, el('span', 'section-title', section.title), el('span', 'badge', String(section.rows.length)));
+      if (section.hint) band.append(el('span', 'section-hint', section.hint));
+      const body = el('div');
+      section.rows.forEach((row) => body.append(renderNode(row, 0)));
+      function toggle() {
+        const open = !head.classList.contains('open');
+        head.classList.toggle('open', open);
+        button.setAttribute('aria-expanded', String(open));
+        body.hidden = !open;
+      }
+      button.addEventListener('click', (event) => { event.stopPropagation(); toggle(); });
+      head.addEventListener('click', toggle);
+      block.append(head, body);
+      return block;
+    }
+
+    async function load() {
+      const current = ++request;
+      status.textContent = '正在读取…';
+      let data;
+      try {
+        const response = await fetch('/api/roots?q=' + encodeURIComponent(search.value.trim()));
+        if (!response.ok) throw new Error(String(response.status));
+        data = await response.json();
+      } catch (error) {
+        if (current !== request) return;
+        status.textContent = '没读到库，确认页面是用脚本打开的';
+        return;
+      }
+      if (current !== request) return;
+      list.replaceChildren();
+      let shown = 0;
+      data.sections.forEach((section) => {
+        if (!section.rows.length) return;
+        shown += section.rows.length;
+        list.append(renderSection(section));
+      });
+      if (!shown) list.append(el('div', 'empty', '没有找到'));
+      status.textContent = shown ? '共 ' + shown + ' 个家族' : '';
+    }
+
+    search.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, 200);
+    });
+    load();
+  </script>
+</body>
+</html>

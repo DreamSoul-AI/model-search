@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import date, datetime
 import hashlib
 import json
 from pathlib import Path
@@ -18,20 +19,24 @@ from feishu_base import FeishuBase
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = {'publishers': '发布方表', 'channels': '渠道表', 'models': '模型表'}
 FIELDS = {
-    'publishers': {'name': '名称', 'url': '链接'},
+    'publishers': {'name': '名称', 'url': '链接', 'accounts': '渠道账号'},
     'channels': {'name': '名称', 'url': '链接', 'channel_types': '性质', 'collection_targets': '采集对象'},
     'models': {
-        'name': '名称', 'version': '版本', 'publisher_id': '发布方', 'channels': '渠道',
-        'parents': '主模型', 'variant_type': '变体类型', 'input_modalities': '输入',
+        'name': '名称', 'publisher_id': '发布方', 'published_at': '发布时间',
+        'channels': '渠道', 'parents': '主模型', 'variant_type': '变体类型', 'input_modalities': '输入',
         'output_modalities': '输出', 'runtimes': '运行框架', 'scale': '规模',
         'precisions': '精度', 'weight_bits': '位宽', 'task_types': '任务类型', 'license': '开放与许可',
-        'url': '链接', 'description': '简介', 'limitations': '限制或缺失',
+        'url': '链接', 'description': '简介', 'downloads': '下载量', 'likes': '收藏数',
+        'limitations': '限制或缺失',
     },
 }
 MULTI = {'channel_types', 'collection_targets', 'input_modalities', 'output_modalities',
          'runtimes', 'precisions', 'weight_bits', 'task_types'}
 SINGLE = {'variant_type', 'license'}
+DATES = {'published_at'}
+COUNTS = {'downloads', 'likes'}
 LINKS = {'publisher_id': 'publishers', 'channels': 'channels', 'parents': 'models'}
+EXTRA_MODEL_COLUMNS = {'published_at': 'TEXT', 'downloads': 'INTEGER', 'likes': 'INTEGER'}
 RELATIONS = {'channels': ('model_channels', 'channel_id'),
              'parents': ('model_parents', 'parent_model_id')}
 WEIGHT_BITS_BY_PRECISION = {
@@ -53,8 +58,12 @@ def dump(value):
 
 
 def link_text(value):
-    match = re.fullmatch(r'\[(.*)]\((.*)\)', value)
+    match = re.fullmatch(r'\[(.*)]\((.*)\)', value, re.DOTALL)
     return match[2] if match and match[1] == match[2] else value
+
+
+def is_empty(value):
+    return value is None or value == '' or value == []
 
 
 def text_value(column, value):
@@ -62,9 +71,37 @@ def text_value(column, value):
         return None
     if not isinstance(value, str):
         raise ValueError(f'{column} 应为文本。')
-    if column in ('name', 'version'):
+    if column == 'name':
         return value.strip() or None
     return link_text(value) if column == 'url' else value
+
+
+def date_value(column, value):
+    if value is None or value == '':
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f'{column} 应为 YYYY-MM-DD 日期。')
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', text):
+            return date.fromisoformat(text).isoformat()
+        if re.match(r'^\d{4}-\d{2}-\d{2}[T ]', text):
+            return datetime.fromisoformat(text.replace('Z', '+00:00')).date().isoformat()
+    except ValueError as error:
+        raise ValueError(f'{column} 应为 YYYY-MM-DD 日期。') from error
+    raise ValueError(f'{column} 应为 YYYY-MM-DD 日期。')
+
+
+def count_value(column, value):
+    if value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise ValueError(f'{column} 应为非负整数。')
+    return value
 
 
 def strings(value):
@@ -109,8 +146,13 @@ def previous_baseline(previous):
     return baseline
 
 
-def ensure_weight_bits_column(db):
+def ensure_model_columns(db):
+    publisher_columns = {row['name'] for row in db.execute('PRAGMA table_info(publishers)')}
+    if 'accounts' not in publisher_columns:
+        db.execute('ALTER TABLE publishers ADD COLUMN accounts TEXT')
     columns = {row['name']: row['type'].upper() for row in db.execute('PRAGMA table_info(models)')}
+    if 'version' in columns:
+        raise ValueError('模型表仍有「版本」列，请先运行 python scripts/migrate_model_identity.py。')
     column_type = columns.get('weight_bits')
     if column_type is None:
         db.execute('ALTER TABLE models ADD COLUMN weight_bits TEXT')
@@ -123,15 +165,27 @@ def ensure_weight_bits_column(db):
         db.execute('ALTER TABLE models DROP COLUMN previous_weight_bits')
     elif column_type != 'TEXT':
         raise ValueError('SQLite 位宽字段类型无法识别。')
+    for column, expected_type in EXTRA_MODEL_COLUMNS.items():
+        actual_type = columns.get(column)
+        if actual_type is None:
+            db.execute(f'ALTER TABLE models ADD COLUMN {column} {expected_type}')
+        elif actual_type != expected_type:
+            raise ValueError(f'SQLite「{FIELDS["models"][column]}」字段类型无法识别。')
+
+
+ensure_weight_bits_column = ensure_model_columns
 
 
 def key_for(table, values):
-    key = [values['name']]
-    if table == 'models':
-        key.append(values['version'])
-    if not all(key):
-        raise ValueError(f'{TABLES[table]} 存在缺少名称或版本的记录。')
-    return dump(key)
+    name = values['name']
+    if not name:
+        raise ValueError(f'{TABLES[table]} 存在缺少名称的记录。')
+    if table != 'models':
+        return dump([name])
+    publishers = values.get('publisher_id') or []
+    if len(publishers) > 1:
+        raise ValueError(f'模型「{name}」关联了多个发布方。')
+    return dump([publishers[0] if publishers else None, name.casefold()])
 
 
 def store_record(records, table, record):
@@ -173,7 +227,11 @@ def field_map(client, table, tables):
     for column, name in FIELDS[table].items():
         field = by_name.get(name)
         select = column in MULTI or column in SINGLE
-        expected_type = 'link' if column in LINKS else 'select' if select else 'text'
+        expected_type = ('link' if column in LINKS
+                         else 'select' if select
+                         else 'datetime' if column in DATES
+                         else 'number' if column in COUNTS
+                         else 'text')
         if not field or field['type'] != expected_type:
             raise ValueError(f'{TABLES[table]} 的「{name}」缺失或类型变化。')
         if select and field['multiple'] != (column in MULTI):
@@ -199,6 +257,10 @@ def remote_values(table, row):
             if len(options) > 1:
                 raise ValueError(f'「{field}」含有多个单选值。')
             values[column] = options[0] if options else None
+        elif column in DATES:
+            values[column] = date_value(column, value)
+        elif column in COUNTS:
+            values[column] = count_value(column, value)
         else:
             values[column] = text_value(column, value)
     return values
@@ -209,23 +271,36 @@ def remote_snapshot(client):
     fields = {table: field_map(client, table, tables) for table in TABLES}
     records = {table: {} for table in TABLES}
     keys_by_id = {table: {} for table in TABLES}
+    models = []
     for table, info in tables.items():
+        count = 0
         for row in client.records(info['id'], info['rev'], fields[table].values()):
             record_id = row['record_id']
             if record_id in keys_by_id[table]:
                 raise ValueError(f'{TABLES[table]} 分页产生了重复记录 ID。')
             record = Record(record_id, remote_values(table, row))
-            keys_by_id[table][record_id] = store_record(records, table, record)
-        if len(records[table]) != info['records_count']:
+            count += 1
+            if table == 'models':
+                models.append(record)
+            else:
+                keys_by_id[table][record_id] = store_record(records, table, record)
+        if count != info['records_count']:
             raise ValueError(f'{TABLES[table]} 的读取数量与飞书表信息不符。')
     verify_revisions(client, tables)
+    for record in models:
+        targets = record.values['publisher_id']
+        if len(targets) > 1:
+            raise ValueError(f'飞书模型 {record.id} 关联了多个发布方。')
+        try:
+            record.values['publisher_id'] = sorted(keys_by_id['publishers'][target] for target in targets)
+        except KeyError as error:
+            raise ValueError(f'飞书模型 {record.id} 有无法解析的「发布方」。') from error
+        keys_by_id['models'][record.id] = store_record(records, 'models', record)
     for record in records['models'].values():
-        for column, table in LINKS.items():
-            targets = record.values[column]
-            if column == 'publisher_id' and len(targets) > 1:
-                raise ValueError(f'飞书模型 {record.id} 关联了多个发布方。')
+        for column in RELATIONS:
             try:
-                record.values[column] = sorted(keys_by_id[table][target] for target in targets)
+                record.values[column] = sorted(
+                    keys_by_id[LINKS[column]][target] for target in record.values[column])
             except KeyError as error:
                 raise ValueError(f'飞书模型 {record.id} 有无法解析的「{FIELDS["models"][column]}」。') from error
     return Snapshot(tables, fields, records)
@@ -244,6 +319,10 @@ def local_records(db):
                     values[column] = stored_weight_bits(row[column]) if column in row.keys() else []
                 elif column in MULTI:
                     values[column] = strings(json.loads(row[column])) if row[column] else []
+                elif column in DATES:
+                    values[column] = date_value(column, row[column]) if column in row.keys() else None
+                elif column in COUNTS:
+                    values[column] = count_value(column, row[column]) if column in row.keys() else None
                 else:
                     values[column] = text_value(column, row[column])
             if table == 'models':
@@ -298,7 +377,7 @@ def same_identity(previous, key, remote):
 
 
 def import_records(db, client, snapshot):
-    ensure_weight_bits_column(db)
+    ensure_model_columns(db)
     before = local_records(db)
     state = get_state(db, client.token, snapshot)
     detached = identity_conflicts(before, state, snapshot)
@@ -367,9 +446,9 @@ def build_plan(local, state, snapshot, token):
                 current = remote.values[field]
                 if value == current or (field in baseline and value == baseline[field]):
                     continue
-                if (field in baseline and current == baseline[field]) or (field not in baseline and not current):
+                if (field in baseline and current == baseline[field]) or (field not in baseline and is_empty(current)):
                     before[field], after[field] = current, value
-                elif field in baseline or value:
+                elif field in baseline or not is_empty(value):
                     conflicts.append({'table': table, 'key': key, 'field': field,
                                       'local': value, 'feishu': current})
             if after:
@@ -412,6 +491,8 @@ def write_values(snapshot, table, values):
             value = [str(width) for width in value]
         elif column in SINGLE:
             value = [value] if value else []
+        elif column in DATES:
+            value = f'{value} 00:00' if value else None
         result[snapshot.fields[table][column]['id']] = value
     return result
 
@@ -441,22 +522,34 @@ def push(client, snapshot, plan):
         raise ValueError('预览含有记录身份冲突，请先处理 blocked 项。')
     if plan['create']:
         verify_revisions(client, snapshot.tables)
-    for table in TABLES:
-        rows = [write_values(snapshot, table, {column: value for column, value in item['values'].items()
-                                             if column not in LINKS and value is not None})
+
+    def create_records(table, extra_links=()):
+        rows = [write_values(snapshot, table, {
+            column: value for column, value in item['values'].items()
+            if value is not None and (column not in LINKS or column in extra_links)})
                 for item in plan['create'] if item['table'] == table]
         for batch in chunks(rows):
             client.create(snapshot.tables[table]['id'], batch)
 
+    create_records('publishers')
+    create_records('channels')
+    if any(item['table'] in ('publishers', 'channels') for item in plan['create']):
+        refreshed = remote_snapshot(client)
+        verify_fields(snapshot, refreshed)
+        snapshot = refreshed
+    # 发布方属于模型的身份，创建时一并写入，避免中断后按「发布方 + 名称」对不上。
+    create_records('models', {'publisher_id'})
     if plan['create']:
         refreshed = remote_snapshot(client)
         verify_fields(snapshot, refreshed)
         snapshot = refreshed
     updates = list(plan['update'])
     for item in plan['create']:
+        written = {'publisher_id'} if item['table'] == 'models' else set()
         initial = {column: value for column, value in item['values'].items()
-                   if column not in LINKS and value is not None}
-        links = {column: value for column, value in item['values'].items() if column in LINKS and value}
+                   if value is not None and (column not in LINKS or column in written)}
+        links = {column: value for column, value in item['values'].items()
+                 if column in LINKS and column not in written and value}
         row = check_record(snapshot, item, initial | {column: [] for column in links})
         if links:
             updates.append(item | {'id': row.id, 'before': {column: [] for column in links}, 'values': links})
@@ -501,7 +594,7 @@ def run(args, client, db_path):
         if args.action == 'import':
             return import_records(db, client, snapshot)
         if args.action == 'push':
-            ensure_weight_bits_column(db)
+            ensure_model_columns(db)
         local = local_records(db)
         state = get_state(db, client.token, snapshot)
         plan = build_plan(local, state, snapshot, client.token)

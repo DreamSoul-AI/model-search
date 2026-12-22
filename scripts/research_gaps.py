@@ -9,13 +9,13 @@ from model_research_sync import FIELDS, local_records
 MODEL_FIELDS = FIELDS['models']
 NOTES_FIELD = MODEL_FIELDS['limitations']
 REVIEW_COLUMNS = tuple(column for column in MODEL_FIELDS if column not in {
-    'name', 'version', 'description', 'limitations',
+    'name', 'description', 'limitations',
 })
 MODALITIES = {'input_modalities', 'output_modalities'}
 
 
 def is_blank(value):
-    return not value or isinstance(value, str) and not value.strip()
+    return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
 
 def review_reasons(values):
@@ -29,7 +29,7 @@ def review_reasons(values):
 
 def review_priority(record):
     return (not (MODALITIES & record['review'].keys()), not record['source_url'],
-            -len(record['review']), record['name'].casefold(), record['version'])
+            -len(record['review']), record['name'].casefold(), record['publisher'] or '')
 
 
 def audit_model_gaps(db, limit, field=None):
@@ -55,11 +55,10 @@ def audit_model_gaps(db, limit, field=None):
             continue
         queue.append({
             'name': values['name'],
-            'version': values['version'],
             'source_url': values['url'],
             'publisher': json.loads(values['publisher_id'][0])[0] if values['publisher_id'] else None,
             'channels': [json.loads(key)[0] for key in values['channels']],
-            'parents': [json.loads(key) for key in values['parents']],
+            'parents': [json.loads(key)[1] for key in values['parents']],
             'review': reasons,
             'limitations': values['limitations'],
         })

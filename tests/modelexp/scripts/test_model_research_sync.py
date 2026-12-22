@@ -22,7 +22,7 @@ class MemoryBase:
         self.rows = {
             'publishers': {'recPub': {'record_id': 'recPub', '名称': 'Publisher'}},
             'channels': {'recChan': {'record_id': 'recChan', '名称': 'Channel'}},
-            'models': {'recBase': {'record_id': 'recBase', '名称': 'Base', '版本': 'default',
+            'models': {'recBase': {'record_id': 'recBase', '名称': 'Base',
                                   '发布方': [{'id': 'recPub'}], '渠道': [{'id': 'recChan'}]}},
         }
         self.lose_create_response = False
@@ -44,6 +44,10 @@ class MemoryBase:
             if column in sync.SINGLE | sync.MULTI:
                 names = ['2.5', '4', '8', '16'] if column == 'weight_bits' else ['MIT']
                 spec.update(type='select', multiple=column in sync.MULTI, options=[{'name': name} for name in names])
+            if column in sync.DATES:
+                spec.update(type='datetime')
+            if column in sync.COUNTS:
+                spec.update(type='number')
             fields.append(spec)
         return fields
 
@@ -62,8 +66,12 @@ class MemoryBase:
     def update(self, table_id, records):
         table = self.table_for(table_id)
         for identifier, fields in records.items():
-            self.rows[table][identifier].update({sync.FIELDS[table][column]: value
-                                                 for column, value in fields.items()})
+            converted = {}
+            for column, value in fields.items():
+                if column in sync.DATES and isinstance(value, str) and value.endswith(' 00:00'):
+                    value = value[:-6] + 'T00:00:00+08:00'
+                converted[sync.FIELDS[table][column]] = value
+            self.rows[table][identifier].update(converted)
         self.revisions[table] += 1
 
 
@@ -124,7 +132,7 @@ class ModelResearchSyncTests(unittest.TestCase):
     def test_multiple_widths_round_trip_with_numeric_database_and_baseline(self):
         self.edit('ALTER TABLE models DROP COLUMN weight_bits; '
                   'ALTER TABLE models ADD COLUMN weight_bits INTEGER; '
-                  "INSERT INTO models(name,version,weight_bits) VALUES ('Legacy','default',4)")
+                  "INSERT INTO models(name,weight_bits) VALUES ('Legacy',4)")
         self.remote.update('tbl3', {'recBase': {'weight_bits': ['4']}})
         self.command('import', dry_run=True)
         with closing(sqlite3.connect(self.path)) as db:
@@ -161,7 +169,7 @@ class ModelResearchSyncTests(unittest.TestCase):
 
     def test_lost_create_response_does_not_duplicate_and_can_complete_links(self):
         self.command('import', dry_run=False)
-        self.edit("INSERT INTO models (id,name,version,publisher_id) VALUES (2,'Variant','v1',1);"
+        self.edit("INSERT INTO models (id,name,publisher_id) VALUES (2,'Variant',1);"
                   "INSERT INTO model_parents VALUES (2,1);")
         preview = self.command('preview')
         self.remote.lose_create_response = True
@@ -178,14 +186,67 @@ class ModelResearchSyncTests(unittest.TestCase):
 
     def test_new_models_can_link_to_other_new_records_in_the_same_push(self):
         self.edit("INSERT INTO channels (id,name) VALUES (2,'New Channel');"
-                  "INSERT INTO models (id,name,version) VALUES (4,'New Base','default'),(5,'New Variant','v2');"
+                  "INSERT INTO models (id,name) VALUES (4,'New Base'),(5,'New Variant');"
                   "INSERT INTO model_channels VALUES (5,2); INSERT INTO model_parents VALUES (5,4);")
         preview = self.command('preview')
         self.assertEqual(self.command('push', plan=preview['plan'])['created'], 3)
         remote = sync.remote_snapshot(self.remote).records
-        record = remote['models']['["New Variant","v2"]']
-        self.assertEqual(record.values['parents'], ['["New Base","default"]'])
+        record = remote['models']['[null,"new variant"]']
+        self.assertEqual(record.values['parents'], ['[null,"new base"]'])
         self.assertEqual(record.values['channels'], ['["New Channel"]'])
+
+    def test_release_date_and_metrics_round_trip_and_preserve_zero(self):
+        self.remote.update('tbl3', {'recBase': {
+            'published_at': '2025-04-28T00:00:00+08:00', 'downloads': 0.0, 'likes': 148.0,
+        }})
+        self.command('import', dry_run=False)
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT published_at, downloads, likes FROM models WHERE name = 'Base'").fetchone()
+            self.assertEqual(row, ('2025-04-28', 0, 148))
+        self.edit("UPDATE models SET published_at = '2025-05-01', downloads = 1234, likes = 0 WHERE name = 'Base';"
+                  "INSERT INTO models (name, published_at, downloads, likes) "
+                  "VALUES ('Fresh', '2026-12-13', 0, 0);")
+        preview = self.command('preview')
+        self.assertEqual(preview['update'][0]['values'], {'published_at': '2025-05-01', 'downloads': 1234, 'likes': 0})
+        self.command('push', plan=preview['plan'])
+        self.assertEqual(self.remote.rows['models']['recBase']['发布时间'], '2025-05-01T00:00:00+08:00')
+        self.assertEqual(self.remote.rows['models']['recBase']['下载量'], 1234)
+        self.assertEqual(self.remote.rows['models']['recBase']['收藏数'], 0)
+        self.assertEqual(self.remote.rows['models']['recmodels1']['下载量'], 0)
+        self.assertEqual(self.remote.rows['models']['recmodels1']['收藏数'], 0)
+        self.assertEqual(self.command('preview')['update'], [])
+
+    def test_untracked_remote_zero_causes_conflict_instead_of_overwrite(self):
+        self.remote.update('tbl3', {'recBase': {'downloads': 0}})
+        self.edit("INSERT INTO publishers (name) VALUES ('Publisher');"
+                  "INSERT INTO models (name, publisher_id, downloads) VALUES ('Base', 1, 5)")
+        preview = self.command('preview')
+        self.assertEqual(preview['update'], [])
+        self.assertEqual(preview['conflicts'][0]['field'], 'downloads')
+        self.assertEqual(preview['conflicts'][0]['feishu'], 0)
+        self.assertEqual(preview['conflicts'][0]['local'], 5)
+
+    def test_legacy_database_without_metrics_columns_can_preview_and_migrate(self):
+        self.edit('ALTER TABLE models DROP COLUMN published_at; '
+                  'ALTER TABLE models DROP COLUMN downloads; '
+                  'ALTER TABLE models DROP COLUMN likes;')
+        self.remote.update('tbl3', {'recBase': {'published_at': '2025-04-28T00:00:00+08:00', 'downloads': 10, 'likes': 2}})
+        self.assertEqual(self.command('preview')['update'], [])
+        self.command('import', dry_run=False)
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT published_at, downloads, likes FROM models WHERE name = 'Base'").fetchone()
+            self.assertEqual(row, ('2025-04-28', 10, 2))
+
+    def test_date_and_count_validators_reject_invalid_values(self):
+        self.assertEqual(sync.date_value('published_at', '2025-04-28T05:03:58.000Z'), '2025-04-28')
+        self.assertEqual(sync.count_value('downloads', 0), 0)
+        self.assertEqual(sync.count_value('likes', 12.0), 12)
+        for bad_date in ('2025-02-30', '2025-04', 20250428):
+            with self.assertRaises(ValueError):
+                sync.date_value('published_at', bad_date)
+        for bad_count in (-1, True, 1.5, '10'):
+            with self.assertRaises(ValueError):
+                sync.count_value('downloads', bad_count)
 
 
 if __name__ == '__main__':

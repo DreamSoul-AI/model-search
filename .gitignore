@@ -119,12 +119,15 @@ data
 output/
 tmp/
 .tmp/
-.shared/
+.shared
+.local/
 res/
 
 .idea/
 .vscode/
 .DS_Store
+Thumbs.db
+desktop.ini
 
 # Local agent skills and personal configuration
 .agents/skills/

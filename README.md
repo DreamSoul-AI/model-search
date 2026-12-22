@@ -4,6 +4,7 @@
 
 - [模型调研库自动化运行指南](docs/automation.md)
 - [初始化本地 SQLite 数据库](docs/sqlite.md)
+- 本机查看模型家族：`python scripts/family_tree.py --db <SQLite 文件路径>`
 - [模型库设计](docs/spec/model-library.md)
 - [Agent 工作流程须知](docs/spec/agent-workflow.md)
 - [文档导航](docs/README.md)

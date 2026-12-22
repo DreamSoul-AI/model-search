@@ -1,5 +1,6 @@
 {
   "lookback_days": 7,
+  "catalog_limit": 50,
   "sources": [
     {
       "id": "qwen-huggingface",

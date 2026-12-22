@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 from feishu_base import FeishuBase
 import model_research_sync as sync
 from research_gaps import audit_model_gaps
-from research_ingest import VOCABULARY, ingest
+from research_ingest import VOCABULARY, account_entries, cross_channel_batch, ingest
+from research_listings import apply_listings
 from research_sources import collect
 
 
@@ -44,9 +45,16 @@ def local_channels(db_path):
         }
 
 
+def account_groups(db_path):
+    with closing(sync.open_database(db_path, 'ro')) as db:
+        return [[url for _channel, url in account_entries(row['accounts'])]
+                for row in db.execute('SELECT accounts FROM publishers WHERE accounts IS NOT NULL')]
+
+
 def collect_library(config, db_path):
     channels = local_channels(db_path)
-    collection = collect(config, {name: channel['url'] for name, channel in channels.items()})
+    collection = collect(config, {name: channel['url'] for name, channel in channels.items()},
+                         account_groups=account_groups(db_path))
     target_coverage = {target: [] for target in sorted(VOCABULARY['collection_targets'])}
     for coverage in collection['channel_coverage']:
         name = coverage['channel']
@@ -65,9 +73,12 @@ def publishable_keys(*batches):
         for channel in batch.get('channels', []):
             keys['channels'].add(sync.dump([channel['name'].strip()]))
         for model in batch.get('models', []):
-            keys['models'].add(sync.dump([model['name'].strip(), model['version'].strip()]))
-            if isinstance(model.get('publisher'), dict):
-                keys['publishers'].add(sync.dump([model['publisher']['name'].strip()]))
+            publisher = model.get('publisher')
+            publisher_name = publisher['name'] if isinstance(publisher, dict) else publisher
+            publisher_key = sync.dump([publisher_name.strip()]) if isinstance(publisher_name, str) and publisher_name.strip() else None
+            keys['models'].add(sync.dump([publisher_key, model['name'].strip().casefold()]))
+            if isinstance(publisher, dict):
+                keys['publishers'].add(publisher_key)
     return keys
 
 
@@ -114,7 +125,14 @@ def run(args, db_path, directory, summary):
             config = read_object(args.config) if args.config else {}
             collection = collect_library(config, db_path)
         save(directory, 'collection.json', collection)
-        automatic = collection['batch']
+        with closing(sync.open_database(db_path, 'ro')) as db:
+            automatic, cross = cross_channel_batch(db, collection)
+            automatic, listings = apply_listings(db, collection, automatic)
+        save(directory, 'cross-channel.json', cross)
+        save(directory, 'listing-matches.json', listings)
+        summary['cross_channel'] = {key: len(value) for key, value in cross.items()}
+        summary['listing_matches'] = {key: len(value) for key, value in listings.items()}
+        summary['channel_listings'] = len(collection.get('channel_listings') or [])
         summary.update(collection_errors=collection['errors'],
                        truncated_sources=[source['id'] for source in collection['sources'] if source.get('truncated')],
                        model_leads=len(collection['model_leads']))
